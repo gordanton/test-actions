@@ -1,133 +1,53 @@
-"""Простой тестовый бэкенд: отдаёт текущие дату и время сервера."""
+"""Эмуляция бэкенда криптобиржи.
 
+Функция main бесконечно пишет случайные события: сделки, цены, вводы и выводы.
+Между событиями короткая пауза, как будто заявки приходят одна за другой.
+Строки в формате logfmt, его понимает дашборд Grafana.
+"""
+
+import os
+import random
+import time
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import FastAPI, HTTPException, Query
-
-app = FastAPI(title="Time API")
-
-# Город буквами → имя пояса из базы IANA. Её понимает модуль zoneinfo.
-CITY_TIMEZONES = {
-    "калининград": "Europe/Kaliningrad",
-    "москва": "Europe/Moscow",
-    "самара": "Europe/Samara",
-    "екатеринбург": "Asia/Yekaterinburg",
-    "yekaterinburg": "Asia/Yekaterinburg",
-    "омск": "Asia/Omsk",
-    "новосибирск": "Asia/Novosibirsk",
-    "красноярск": "Asia/Krasnoyarsk",
-    "иркутск": "Asia/Irkutsk",
-    "якутск": "Asia/Yakutsk",
-    "владивосток": "Asia/Vladivostok",
-    "магадан": "Asia/Magadan",
-    "камчатка": "Asia/Kamchatka",
-    "utc": "UTC",
-}
-
-TIME_FORMATS = (
-    "%H:%M",
-    "%H:%M:%S",
-    "%Y-%m-%d %H:%M",
-    "%Y-%m-%d %H:%M:%S",
-    "%Y-%m-%dT%H:%M",
-    "%Y-%m-%dT%H:%M:%S",
-)
+PAIRS = ("BTC-USDT", "ETH-USDT", "SOL-USDT", "TON-USDT", "DOGE-USDT")
+SIDES = ("buy", "sell")
+EVENTS = ("order_filled", "price_tick", "deposit", "withdrawal")
+LOG_PATH = os.environ.get("LOG_PATH", "/var/log/crypto-exchange.log")
 
 
-def server_now() -> datetime:
-    """Локальные дата и время машины, на которой запущен сервер."""
-    return datetime.now().astimezone()
+def random_event() -> str:
+    """Одна строка лога со случайными числами и типом операции."""
+    event = random.choice(EVENTS)
+    pair = random.choice(PAIRS)
+    price = round(random.uniform(0.05, 100_000), 2)
+    amount = round(random.uniform(0.0001, 4), 6)
+    user_id = random.randint(1000, 9999)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return (
+        f"ts={now} level=info event={event} pair={pair} "
+        f"side={random.choice(SIDES)} price={price} amount={amount} user_id={user_id}"
+    )
 
 
-@app.get("/")
-def root() -> dict:
-    """Подсказка, куда смотреть, если открыть корень в браузере."""
-    return {
-        "message": (
-            "Сервис работает. Дата: GET /date и GET /datetime. "
-            "Время: GET /time. Конвертация из UTC: GET /convert"
-        )
-    }
-
-
-@app.get("/date")
-def server_date() -> dict:
-    """Только календарная дата, без часов и минут."""
-    now = server_now()
-    return {
-        "server_date": now.date().isoformat(),
-        "timezone": now.tzname(),
-    }
-
-
-@app.get("/datetime")
-def server_datetime() -> dict:
-    """Дата и время одной строкой."""
-    now = server_now()
-    return {
-        "server_datetime": now.isoformat(timespec="seconds"),
-        "timezone": now.tzname(),
-    }
-
-
-@app.get("/time")
-def server_time() -> dict:
-    """Текущее время машины, на которой запущен сервер."""
-    now = server_now()
-    return {
-        "server_time": now.isoformat(timespec="seconds"),
-        "timezone": now.tzname(),
-    }
-
-
-def parse_utc_time(value: str) -> datetime:
-    """Строка с временем в UTC. Если даты нет, берётся сегодняшний день по UTC."""
-    text = value.strip()
-    for fmt in TIME_FORMATS:
-        try:
-            parsed = datetime.strptime(text, fmt)
-            break
-        except ValueError:
-            continue
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="Время нужно передать строкой, например 15:00",
-        )
-
-    if parsed.year == 1900:
-        today = datetime.now(timezone.utc).date()
-        parsed = parsed.replace(year=today.year, month=today.month, day=today.day)
-    return parsed.replace(tzinfo=timezone.utc)
-
-
-def resolve_timezone(name: str) -> ZoneInfo:
-    """Город по-русски или имя пояса вроде Asia/Yekaterinburg."""
-    iana_name = CITY_TIMEZONES.get(name.strip().lower(), name.strip())
+def open_log():
+    """Файл для Promtail. Если папки нет, пишем только в консоль."""
     try:
-        return ZoneInfo(iana_name)
-    except ZoneInfoNotFoundError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Неизвестный часовой пояс: {name}",
-        ) from None
+        return open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return None
 
 
-@app.get("/convert")
-def convert_time(
-    time: str = Query(description="Время в UTC, например 15:00"),
-    timezone_name: str = Query(
-        alias="timezone",
-        description="Пояс буквами: Екатеринбург или Asia/Yekaterinburg",
-    ),
-) -> dict:
-    """Переводит время из UTC в указанный часовой пояс."""
-    utc_dt = parse_utc_time(time)
-    local_dt = utc_dt.astimezone(resolve_timezone(timezone_name))
-    return {
-        "utc_time": utc_dt.strftime("%H:%M"),
-        "timezone": timezone_name,
-        "converted_time": local_dt.strftime("%H:%M"),
-        "converted_datetime": local_dt.isoformat(timespec="seconds"),
-    }
+def main() -> None:
+    """Постоянный поток случайных событий криптобиржи."""
+    log_file = open_log()
+    while True:
+        line = random_event()
+        print(line, flush=True)
+        if log_file is not None:
+            log_file.write(line + "\n")
+        time.sleep(random.uniform(0.4, 1.2))
+
+
+if __name__ == "__main__":
+    main()
